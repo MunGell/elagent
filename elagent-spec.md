@@ -1,5 +1,5 @@
 # elagent — Self-Improving Agent Harness in Emacs Lisp
-**Version:** v1 prototype spec · **Status:** Draft for review · **Working name:** `elagent` (rename freely)
+**Version:** v1 prototype spec · **Status:** Reviewed 2026-08-08 — review decisions folded into §2 and marked sections · **Working name:** `elagent` (rename freely)
 
 ## 1. Summary
 
@@ -19,6 +19,14 @@ the ERT test suite as its fitness function.
 | Interaction | Minibuffer commands + dedicated log buffer |
 | v1 tools | eval-elisp, shell, file read/write, buffer ops |
 | Approval | Auto-run all tool calls; git revert as recovery |
+| Genome writes | Hard-enforced: shell/write-file refuse git-tracked genome files; genome tools are the only persistence path (§8, §9) |
+| Hot-reload | Immediate, except the kernel file (session struct + loop driver), which loads on next start (§8) |
+| eval-elisp runaway | Accept blocking; `C-g` is the last-resort interrupt (§9) |
+| Dirty genome tree | Pipeline refuses to start unless tree is clean beyond the agent's own staged edit (§8) |
+| Buffer-edit scope | Unrestricted, but edits to buffers not visiting workdir files get the ⚠ marker (§9) |
+| Busy behavior | `elagent-run` during a running session refuses with a minibuffer message (§10) |
+| Token cap | Dropped from v1; `elagent-max-iterations` is the only loop limit (§6, §12) |
+| Test anti-gaming | Count check + append-only test file (§8) |
 
 ## 3. Stated assumptions (defaults — object if wrong)
 
@@ -31,6 +39,8 @@ the ERT test suite as its fitness function.
   all agent elisp, tests, and prompt files.
 - **Transcript persistence:** plain-text log files in `elagent/logs/`, one per
   session. No database.
+- **API credentials:** via llm.el's standard provider configuration, key looked
+  up through `auth-source` (no key material in the genome repo).
 
 ## 4. Non-goals for v1
 
@@ -54,7 +64,7 @@ Single Emacs process. Daemon-readiness means one rule, enforced everywhere:
 ```
 ~/.emacs.d/elagent/
 ├── elagent.el           ; entry point, commands, config vars
-├── elagent-core.el      ; agent loop (LLM ↔ tool cycle), session state
+├── elagent-core.el      ; KERNEL: agent loop driver + session struct (never hot-reloaded)
 ├── elagent-llm.el       ; llm.el wrapper: request building, tool-call parsing
 ├── elagent-tools.el     ; tool registry + v1 tool implementations
 ├── elagent-genome.el    ; self-edit: edit → test → reload → commit/revert
@@ -69,6 +79,16 @@ Single Emacs process. Daemon-readiness means one rule, enforced everywhere:
 One `cl-defstruct elagent-session`: id, message history (llm.el chat object),
 current task, status (`idle|running|awaiting-llm|stopped`), start time. Held in
 a buffer-local-free global `elagent--session` (v1: one session at a time).
+`elagent-run` while a session is running refuses with a minibuffer message
+("session running — C-c a k to stop"); no queueing, no injection.
+
+**The kernel rule:** `elagent-core.el` holds the session struct and the loop
+driver and is excluded from hot-reload — self-edits to it are test-gated and
+committed like any other, but take effect on next start. Everything else
+(tools, llm wrapper, io, prompts) hot-reloads mid-session. This is what makes
+"reload while the loop is running" safe: no function on the live call stack is
+ever redefined under itself, and the `cl-defstruct` never changes under a live
+instance.
 
 ## 6. Core loop (elagent-core.el)
 
@@ -80,8 +100,12 @@ Standard agentic loop, fully async — Emacs never blocks:
    (shell/file tools via `make-process` where applicable), append results to
    history, go to 2.
 4. If plain text: render to log buffer via `elagent-io`, set status `idle`.
-5. Hard limits: `elagent-max-iterations` (default 25) and
-   `elagent-max-session-tokens` — loop aborts with a visible message when hit.
+5. Hard limit: `elagent-max-iterations` (default 25) — loop aborts with a
+   visible message when hit. (Token cap dropped from v1 — see §12.)
+
+Tool definitions are rebuilt from the registry on **every** LLM call, so a tool
+the agent registers mid-session (M2) is offered to the model on the very next
+iteration without restart.
 
 `elagent-stop` sets a cancel flag checked before every LLM call and every tool
 dispatch (kill switch — see §9).
@@ -96,14 +120,26 @@ primary self-improvement surface.
 |---|---|
 | `eval-elisp` | `eval` a form in the running Emacs; return printed value or error string. This is the superpower tool: introspection (`symbol-function`, `describe-*`), runtime redefinition, everything. |
 | `shell` | `make-process` (async), cwd = `elagent-workdir` (default: genome dir), capture stdout+stderr, timeout `elagent-shell-timeout` (default 120s). |
-| `read-file` / `write-file` | UTF-8 text; paths resolved against `elagent-workdir`. |
-| `list-buffers` / `read-buffer` / `edit-buffer` | Buffer names + modes; full text of a buffer; replace-region edit (start, end, text). |
+| `read-file` / `write-file` | UTF-8 text; paths resolved against `elagent-workdir`. `write-file` **refuses** git-tracked files in the genome repo (see §8/§9). |
+| `list-buffers` / `read-buffer` / `edit-buffer` | Buffer names + modes; full text of a buffer; replace-region edit (start, end, text). Edits to buffers not visiting a file under `elagent-workdir` get the ⚠ marker (§9). |
 
 All tool calls and results are echoed verbatim to the log buffer (audit trail).
 
 ## 8. Self-modification loop (elagent-genome.el)
 
-The only path by which the agent persists changes to itself:
+The only path by which the agent persists changes to itself — and this is
+**enforced, not advisory**: `shell` and `write-file` refuse to modify any
+git-tracked file in the genome repo (checked via `git ls-files`), so the
+test-gated pipeline below cannot be bypassed by the generic tools. Gitignored
+areas of the repo (`logs/`, scratch space) remain writable, which keeps the
+default `elagent-workdir` (= genome dir) usable. `eval-elisp` can still
+redefine functions *in memory* — that's its job — but such changes don't
+persist and the enforcement keeps them out of the genome on disk.
+
+**Precondition:** the pipeline refuses to start if the genome working tree is
+dirty beyond the agent's own staged edits — the agent reports this and asks the
+user to commit or stash first. This makes the revert step below safe: it can
+never destroy uncommitted human work.
 
 ```
 genome-edit(file, old-str, new-str)   ; staged in working tree
@@ -130,8 +166,16 @@ Exposed to the LLM as three tools: `genome-read`, `genome-edit`,
 
 **Bootstrap tests (test/elagent-test.el, v1):** tool registry integrity, each
 tool round-trips on a fixture, loop terminates at max-iterations with a stub
-LLM, genome-edit + failing test triggers revert. The agent may add tests; the
-pipeline refuses any commit that *reduces* test count (cheap anti-gaming check).
+LLM, genome-edit + failing test triggers revert. The agent may add tests, but
+the test file is **append-only**: the pipeline refuses any commit that reduces
+test count *or* modifies/deletes an existing test body (cheap diff check).
+This blocks the obvious gaming moves (hollowing out a test, swapping one for a
+vacuous one) while keeping "the agent may add tests". It is a tripwire, not a
+proof — `git log` review remains the real oversight.
+
+**Hot-reload scope:** all genome files reload immediately after a passing
+commit, *except* the kernel (`elagent-core.el`, see §5), whose changes take
+effect on next start.
 
 ## 9. Safety (given auto-run-everything)
 
@@ -141,8 +185,15 @@ not undoable. Chosen mitigations (minimal, no approval UI):
 
 - `elagent-workdir` confines default cwd/path resolution for shell+file tools.
   Absolute paths outside it are allowed but logged with a `⚠ OUTSIDE WORKDIR`
-  marker in the log buffer. (One variable, no sandbox complexity.)
+  marker in the log buffer. (One variable, no sandbox complexity.) The same
+  marker applies to `edit-buffer` on any buffer not visiting a file under
+  `elagent-workdir` (unsaved buffers, user documents, init.el).
+- Git-tracked genome files are write-protected from `shell` and `write-file`
+  (§8) — the test-gated pipeline is the only persistence path for the genome.
 - Kill switch: `elagent-stop` (bound to `C-c a k`) — checked between every step.
+  Known limit, accepted for v1: a synchronous `eval-elisp` that loops or blocks
+  freezes Emacs and the kill switch with it; `C-g` (`keyboard-quit`) is the
+  last-resort interrupt for a stuck eval. No timeout wrapper in v1.
 - Full audit: every prompt, tool call, result, and diff in the session log file.
 - Agent never runs `git push`, and genome commits never touch the user's
   init.el — elagent loads itself, isolated from the rest of the config.
@@ -176,7 +227,8 @@ Minibuffer commands (suggested prefix `C-c a`):
 
 ## 12. Open questions (fine to defer)
 
-- Context management when history exceeds the model window (v1: hard abort at
-  token cap; later: summarize-and-truncate).
+- Context management when history exceeds the model window. Token cap dropped
+  from v1 (`elagent-max-iterations` is the only limit); a token budget and
+  summarize-and-truncate arrive together in v2.
 - Should `elagent-improve` run on a schedule (cron-like idle timer)? Deferred.
 - Multi-session / concurrent tasks — deferred until daemon split.
