@@ -102,6 +102,12 @@ Standard agentic loop, fully async — Emacs never blocks:
 4. If plain text: render to log buffer via `elagent-io`, set status `idle`.
 5. Hard limit: `elagent-max-iterations` (default 25) — loop aborts with a
    visible message when hit. (Token cap dropped from v1 — see §12.)
+6. LLM-layer errors (rate limits, overload, network) do **not** end the
+   session: the call is retried with exponential backoff
+   (`elagent-llm-retry-delay`, doubling per failure) up to
+   `elagent-llm-max-retries` times (default 3), each retry logged as a ⚠
+   warning. Only when retries are exhausted does the session stop.
+   Retries don't count against `elagent-max-iterations`.
 
 Tool definitions are rebuilt from the registry on **every** LLM call, so a tool
 the agent registers mid-session (M2) is offered to the model on the very next

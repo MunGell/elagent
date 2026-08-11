@@ -40,6 +40,18 @@ in the genome repo are write-protected regardless of this setting."
   "Seconds before a `shell' tool process is killed."
   :type 'natnum)
 
+(defcustom elagent-llm-max-retries 3
+  "How many times a failed LLM call is retried before the session stops.
+Transient provider errors (rate limits, overload, network) are retried
+with exponential backoff; only after this many retries fail in a row is
+the session finished as stopped."
+  :type 'natnum)
+
+(defcustom elagent-llm-retry-delay 2
+  "Base delay in seconds before retrying a failed LLM call.
+Doubles on each consecutive failure (exponential backoff)."
+  :type 'number)
+
 (defcustom elagent-read-file-max-bytes 200000
   "Maximum bytes returned by the read-file tool (larger files are truncated)."
   :type 'natnum)

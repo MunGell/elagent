@@ -175,6 +175,61 @@ Return its directory (with trailing slash)."
         (should (eq (elagent-session-status session) 'idle))
         (should (= (elagent-session-iteration session) 1))))))
 
+(ert-deftest elagent-test-llm-error-is-retried-not-fatal ()
+  "A transient LLM error does not end the session; the retry succeeds."
+  (let ((elagent--session nil)
+        (elagent-llm-retry-delay 0)
+        (elagent-llm-max-retries 3)
+        (calls 0))
+    (cl-letf (((symbol-function 'elagent-llm-make-prompt)
+               (lambda (&rest _) 'stub-prompt))
+              ((symbol-function 'elagent-llm-chat)
+               (lambda (_prompt on-response on-error)
+                 (cl-incf calls)
+                 (if (< calls 3)
+                     (funcall on-error "error — Overloaded")
+                   (funcall on-response "all done")))))
+      (let ((session (elagent-core-start "stub task")))
+        (should (elagent-test--wait
+                 (lambda () (eq (elagent-session-status session) 'idle)) 15))
+        (should (= calls 3))
+        (should (= (elagent-session-iteration session) 1))))))
+
+(ert-deftest elagent-test-llm-error-stops-after-max-retries ()
+  "A persistent LLM error stops the session only once retries run out."
+  (let ((elagent--session nil)
+        (elagent-llm-retry-delay 0)
+        (elagent-llm-max-retries 2)
+        (calls 0))
+    (cl-letf (((symbol-function 'elagent-llm-make-prompt)
+               (lambda (&rest _) 'stub-prompt))
+              ((symbol-function 'elagent-llm-chat)
+               (lambda (_prompt _on-response on-error)
+                 (cl-incf calls)
+                 (funcall on-error "error — Overloaded"))))
+      (let ((session (elagent-core-start "stub task")))
+        (should (elagent-test--wait
+                 (lambda () (eq (elagent-session-status session) 'stopped)) 15))
+        (should (= calls 3))))))
+
+(ert-deftest elagent-test-llm-error-retry-honors-kill-switch ()
+  "The kill switch pressed between retries cancels instead of retrying."
+  (let ((elagent--session nil)
+        (elagent-llm-retry-delay 0)
+        (elagent-llm-max-retries 3)
+        (calls 0))
+    (cl-letf (((symbol-function 'elagent-llm-make-prompt)
+               (lambda (&rest _) 'stub-prompt))
+              ((symbol-function 'elagent-llm-chat)
+               (lambda (_prompt _on-response on-error)
+                 (cl-incf calls)
+                 (funcall on-error "error — Overloaded"))))
+      (let ((session (elagent-core-start "stub task")))
+        (setf (elagent-session-cancel session) t)
+        (should (elagent-test--wait
+                 (lambda () (eq (elagent-session-status session) 'stopped)) 15))
+        (should (= calls 1))))))
+
 (ert-deftest elagent-test-busy-refusal ()
   "elagent-run while a session is running refuses with a user-error."
   (let ((elagent--session (make-elagent-session :status 'running)))
