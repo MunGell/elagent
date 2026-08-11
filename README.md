@@ -12,7 +12,7 @@ Design: see [elagent-spec.md](elagent-spec.md).
 - Emacs 29.1+
 - [`llm`](https://elpa.gnu.org/packages/llm.html) ≥ 0.18 from GNU ELPA
 - git
-- An Anthropic API key (default provider), or any llm.el provider
+- An LLM provider API key (default provider), or any llm.el provider
 
 ## Setup
 
@@ -76,7 +76,7 @@ provider; for other providers set `:chat-model` on the provider object.
 
 ### Example: Ollama (local, or over LAN)
 
-Use a model with tool-calling support (e.g. `qwen3`, `llama3.1`,
+Use a model with tool-calling support (e.g. `gemma4`, `llama3.1`,
 `mistral-nemo`) — elagent's loop is driven entirely by tool calls, and a
 model without them will end every session after one reply:
 
@@ -85,7 +85,7 @@ model without them will end every session after one reply:
 (setq elagent-llm-provider
       (make-llm-ollama
        :host "192.168.x.y"   ; omit for localhost
-       :chat-model "qwen3:14b"
+       :chat-model "gemma4:14b"
        ;; elagent resends the system prompt, tool definitions, and the
        ;; growing transcript every iteration; Ollama's default context
        ;; window silently truncates it. Raise as VRAM allows:
