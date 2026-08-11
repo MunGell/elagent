@@ -43,6 +43,59 @@ Or configure any llm.el provider explicitly:
       (make-llm-claude :key "sk-ant-..." :chat-model "claude-opus-5"))
 ```
 
+### Example: Gemini
+
+Get an API key from [Google AI Studio](https://aistudio.google.com/apikey),
+then:
+
+```elisp
+(require 'llm-gemini)
+(setq elagent-llm-provider
+      (make-llm-gemini :key "YOUR-GEMINI-API-KEY"
+                       :chat-model "gemini-2.5-pro"))
+```
+
+To keep the key out of your init file, add to `~/.authinfo.gpg`:
+
+```
+machine generativelanguage.googleapis.com password YOUR-GEMINI-API-KEY
+```
+
+and fetch it with auth-source:
+
+```elisp
+(setq elagent-llm-provider
+      (make-llm-gemini
+       :key (auth-source-pick-first-password
+             :host "generativelanguage.googleapis.com")
+       :chat-model "gemini-2.5-pro"))
+```
+
+Note: `elagent-llm-model` only applies to the auto-configured Claude
+provider; for other providers set `:chat-model` on the provider object.
+
+### Example: Ollama (local, or over LAN)
+
+Use a model with tool-calling support (e.g. `qwen3`, `llama3.1`,
+`mistral-nemo`) — elagent's loop is driven entirely by tool calls, and a
+model without them will end every session after one reply:
+
+```elisp
+(require 'llm-ollama)
+(setq elagent-llm-provider
+      (make-llm-ollama
+       :host "192.168.x.y"   ; omit for localhost
+       :chat-model "qwen3:14b"
+       ;; elagent resends the system prompt, tool definitions, and the
+       ;; growing transcript every iteration; Ollama's default context
+       ;; window silently truncates it. Raise as VRAM allows:
+       :default-chat-non-standard-params '(("num_ctx" . 32768))))
+```
+
+For LAN access, the Ollama server must listen beyond localhost: start it
+with `OLLAMA_HOST=0.0.0.0 ollama serve` (or set that environment variable
+in its systemd unit).
+
 ## Commands (`C-c a` prefix)
 
 | Key | Command | Does |
