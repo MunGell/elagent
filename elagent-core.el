@@ -18,11 +18,14 @@
 (require 'cl-lib)
 
 (defvar elagent-max-iterations)
+(defvar elagent-llm-max-retries)
+(defvar elagent-llm-retry-delay)
 
 (declare-function elagent-io-start-session-log "elagent-io")
 (declare-function elagent-io-section "elagent-io")
 (declare-function elagent-io-message "elagent-io")
 (declare-function elagent-io-status "elagent-io")
+(declare-function elagent-io-warn "elagent-io")
 (declare-function elagent-llm-make-prompt "elagent-llm")
 (declare-function elagent-llm-chat "elagent-llm")
 (declare-function elagent-tools-dispatch "elagent-tools")
@@ -78,17 +81,43 @@ Refuses with a minibuffer error while a session is already running."
                                   elagent-max-iterations)))
    (t
     (cl-incf (elagent-session-iteration session))
+    (elagent-core--llm-call session 1))))
+
+(defun elagent-core--llm-call (session attempt)
+  "Issue the LLM request for SESSION's current iteration; ATTEMPT counts from 1.
+The kill switch is honored here so it also covers retries scheduled by
+`elagent-core--handle-llm-error'."
+  (if (elagent-session-cancel session)
+      (elagent-core--finish session 'stopped "cancelled by user")
     (setf (elagent-session-status session) 'awaiting-llm)
     (condition-case err
         (elagent-llm-chat
          (elagent-session-prompt session)
          (lambda (response) (elagent-core--handle-response session response))
-         (lambda (errmsg)
-           (elagent-core--finish session 'stopped (format "LLM error: %s" errmsg))))
+         (lambda (errmsg) (elagent-core--handle-llm-error session attempt errmsg)))
       (error
        (elagent-core--finish session 'stopped
                              (format "LLM call failed: %s" (error-message-string err)))
-       (signal (car err) (cdr err)))))))
+       (signal (car err) (cdr err))))))
+
+(defun elagent-core--handle-llm-error (session attempt errmsg)
+  "Retry SESSION's failed LLM call with backoff; stop when retries run out.
+A transient provider error (rate limit, overload, network) must not end
+the session — the call is retried up to `elagent-llm-max-retries' times,
+waiting `elagent-llm-retry-delay' seconds doubled per consecutive
+failure, before the session is finished as stopped."
+  (cond
+   ((elagent-session-cancel session)
+    (elagent-core--finish session 'stopped "cancelled by user"))
+   ((> attempt elagent-llm-max-retries)
+    (elagent-core--finish
+     session 'stopped
+     (format "LLM error (after %d retries): %s" elagent-llm-max-retries errmsg)))
+   (t
+    (let ((delay (* elagent-llm-retry-delay (expt 2 (1- attempt)))))
+      (elagent-io-warn "LLM error (attempt %d/%d, retrying in %ss): %s"
+                       attempt (1+ elagent-llm-max-retries) delay errmsg)
+      (run-at-time delay nil #'elagent-core--llm-call session (1+ attempt))))))
 
 (defun elagent-core--handle-response (session response)
   "Handle an LLM RESPONSE for SESSION.
