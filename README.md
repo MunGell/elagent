@@ -85,7 +85,7 @@ model without them will end every session after one reply:
 (setq elagent-llm-provider
       (make-llm-ollama
        :host "192.168.x.y"   ; omit for localhost
-       :chat-model "gemma4:14b"
+       :chat-model "gemma4:12b"
        ;; elagent resends the system prompt, tool definitions, and the
        ;; growing transcript every iteration; Ollama's default context
        ;; window silently truncates it. Raise as VRAM allows:
